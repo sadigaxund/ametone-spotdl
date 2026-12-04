@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ametone-spotdl"
+version = "1.0.0"
+description = "Spotify links for Ametone: the track's details from Spotify, the audio matched from your other sources (an Ametone source plugin)"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+# No dependencies: Spotify's public track page has what is needed, and the audio comes from another installed
+# source plugin that can search. Ametone itself is not a dependency (it checks Source.api on load).
+dependencies = []
+
+[project.entry-points."ametone.sources"]
+spotdl = "ametone_spotdl:Source"
+
+[project.urls]
+Source = "https://github.com/sadigaxund/ametone-spotdl"
+Ametone = "https://github.com/sadigaxund/Ametone"
+
+[tool.setuptools]
+packages = ["ametone_spotdl"]
