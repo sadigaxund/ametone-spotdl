@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ametone-spotdl"
-version = "1.0.0"
+version = "1.1.0"
 description = "Spotify links for Ametone: the track's details from Spotify, the audio matched from your other sources (an Ametone source plugin)"
 readme = "README.md"
 license = "Apache-2.0"

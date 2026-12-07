@@ -94,6 +94,16 @@ class Source:
                 "thumbnail": d["thumbnail"], "upload_date": f"{d['year']}0101" if d["year"] else None,
                 "view_count": None, "artist_ref": None, "artist": ", ".join(d["artists"]), "album": d["album"]}
 
+    def cover(self, url: str) -> Optional[bytes]:
+        """The album picture Spotify's page names (og:image), https only."""
+        pic = _page(self.item_id(url)[3:]).get("thumbnail") or ""
+        if not pic.startswith("https://"):
+            return None
+        req = urllib.request.Request(pic, headers={"User-Agent": _UA})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            data = r.read(20 * 1024 * 1024 + 1)
+        return data if 0 < len(data) <= 20 * 1024 * 1024 else None
+
     def fetch(self, url: str, dest_dir: str, item_id: str, progress: Callable[[float], None]) -> str:
         want = _page(item_id[3:])
         query = f"{' '.join(want['artists'][:2])} {want['title']}".strip()
