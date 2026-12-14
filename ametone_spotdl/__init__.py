@@ -11,13 +11,18 @@ import html
 import json
 import os
 import re
+import urllib.error
 import urllib.request
 from typing import Callable, Optional
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
-__version__ = "1.0.0"
+__version__ = "1.2.0"
 
 _TRACK = re.compile(r"^/(?:intl-[a-z]{2}(?:-[a-z]{2})?/)?track/([A-Za-z0-9]{22})/?$")
+_LIST = re.compile(r"^/(?:intl-[a-z]{2}(?:-[a-z]{2})?/)?(?:user/[^/]+/)?(album|playlist)/([A-Za-z0-9]{22})/?$")
+_TRACK_URI = re.compile(r"^spotify:track:([A-Za-z0-9]{22})$")
+_NEXT = re.compile(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.S)
+_EMBED_MAX = 100  # the most tracks Spotify's embedded player names
 _META = re.compile(r'<meta\s+(?:property|name)="([^"]+)"\s+content="([^"]*)"\s*/?>')
 _TOLERANCE = 8  # seconds a match may differ from the Spotify length before it is ruled out
 _UA = "Mozilla/5.0 (compatible; ametone-spotdl/1.0)"  # a browser UA gets the script-only page without meta tags
@@ -27,11 +32,66 @@ class NoMatch(RuntimeError):
     pass
 
 
-def _page(track_id: str) -> dict:
-    req = urllib.request.Request(f"https://open.spotify.com/track/{track_id}", headers={"User-Agent": _UA})
+class Missing(ValueError):
+    """An album or playlist that is private, deleted or never was. Ametone words it by `missing`."""
+    missing = True
+
+
+class Tracks(list):
+    """A list's tracks; `total`: how many it has when these are only the first of them."""
+    total: Optional[int] = None
+
+
+def _get(path: str) -> str:
+    req = urllib.request.Request(f"https://open.spotify.com/{path}", headers={"User-Agent": _UA})
     with urllib.request.urlopen(req, timeout=15) as r:
-        text = r.read().decode("utf-8", "replace")
-    meta = {k: html.unescape(v) for k, v in _META.findall(text)}
+        return r.read().decode("utf-8", "replace")
+
+
+def _total(kind: str, ref: str) -> Optional[int]:
+    """How many tracks a list has, from its page; None when the page does not say."""
+    meta = {k: html.unescape(v) for k, v in _META.findall(_get(f"{kind}/{ref}"))}
+    n = meta.get("music:song_count") or next(iter(re.findall(r"(\d+) songs", meta.get("og:description", ""))), "")
+    return int(n) if str(n).isdigit() else None
+
+
+def _list(kind: str, ref: str) -> list:
+    """The tracks of an album or a playlist, from Spotify's embedded player (its page names none)."""
+    try:
+        found = _NEXT.search(_get(f"embed/{kind}/{ref}"))
+        entity = json.loads(found.group(1))["props"]["pageProps"].get("state", {}).get("data", {}).get("entity") if found else None
+    except urllib.error.HTTPError as e:
+        if e.code in (400, 404):
+            raise Missing("This list is private or does not exist.") from e
+        raise
+    if not found:
+        raise RuntimeError("Spotify did not describe this list.")
+    if not entity:
+        raise Missing("This list is private or does not exist.")
+    tracks = entity.get("trackList") or []
+    # One cover for an album's rows; a playlist's picture is none of its tracks'.
+    pics = (entity.get("visualIdentity") or {}).get("image") or [] if kind == "album" else []
+    cover = next((p["url"] for p in sorted(pics, key=lambda p: abs((p.get("maxWidth") or 0) - 300)) if p.get("url")), None)
+    out = Tracks()
+    for t in tracks:
+        m = _TRACK_URI.match(t.get("uri") or "")
+        if not m:
+            continue  # an episode, or a file of the list's owner
+        out.append({"id": "sp-" + m.group(1), "url": f"https://open.spotify.com/track/{m.group(1)}", "title": t.get("title"),
+                    "author": (t.get("subtitle") or "").replace("\u00a0", " "), "duration": round((t.get("duration") or 0) / 1000) or None,
+                    "thumbnail": cover})
+    if len(tracks) >= _EMBED_MAX:
+        try:
+            total = _total(kind, ref)
+        except Exception:
+            total = None
+        if total and total > len(tracks):
+            out.total = total
+    return out
+
+
+def _page(track_id: str) -> dict:
+    meta = {k: html.unescape(v) for k, v in _META.findall(_get(f"track/{track_id}"))}
     if not meta.get("og:title"):
         raise RuntimeError("Spotify did not describe this track.")
     # og:description: "Artist, Artist · Album · Song · 1987"
@@ -70,23 +130,39 @@ def best_match(want: dict, results: list) -> Optional[dict]:
     return scored[0][3] if scored else None
 
 
+def _parse(url: str):
+    """The link's parts when it is Spotify's, else None."""
+    try:
+        p = urlparse(url.strip() if "://" in url else "https://" + url.strip())
+    except Exception:
+        return None
+    return p if (p.hostname or "").lower() in ("open.spotify.com", "play.spotify.com") else None
+
+
 class Source:
     api = 1
     id = "spotdl"
     name = "Spotify"
-    hint = "Paste a Spotify track link"
+    hint = "Paste a Spotify link: a track, an album or a playlist"
 
     def item_id(self, url: str) -> Optional[str]:
-        try:
-            p = urlparse(url.strip() if "://" in url else "https://" + url.strip())
-        except Exception:
-            return None
-        if (p.hostname or "").lower() not in ("open.spotify.com", "play.spotify.com"):
+        p = _parse(url)
+        if p is None:
             return None
         m = _TRACK.match(p.path)
-        if not m:
-            raise ValueError("Only Spotify track links work for now (not albums or playlists).")
-        return "sp-" + m.group(1)
+        # A track picked out in its album's link names that track.
+        mark = _TRACK_URI.match((parse_qs(p.query).get("highlight") or [""])[0])
+        if not m and not mark:
+            raise ValueError("This Spotify link names no track.")
+        return "sp-" + (m or mark).group(1)
+
+    def items(self, url: str) -> Optional[list]:
+        """The tracks of an album's or a playlist's link, as search results to pick from (Ametone's optional `items`)."""
+        p = _parse(url)
+        m = _LIST.match(p.path) if p else None
+        if not m or _TRACK_URI.match((parse_qs(p.query).get("highlight") or [""])[0]):
+            return None
+        return _list(m.group(1), m.group(2))
 
     def info(self, url: str) -> dict:
         d = _page(self.item_id(url)[3:])

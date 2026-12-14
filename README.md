@@ -8,4 +8,6 @@ Spotify itself serves no full audio, so this plugin needs at least one other sou
 
 In Ametone, open **Settings › Plugins** and add `https://github.com/sadigaxund/ametone-spotdl`, or set it in `AMETONE_PLUGINS`.
 
-Album and playlist links are not supported yet; one track link at a time.
+## Albums and playlists
+
+A link to an album or a playlist lists its tracks to pick from. Spotify names at most the first 100 of a list without an account, so a longer playlist is listed in part. Private playlists cannot be read.
