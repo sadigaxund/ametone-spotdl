@@ -1,0 +1,30 @@
+# Moves the `latest` branch to each published release, so `https://github.com/sadigaxund/ametone-spotdl/archive/refs/heads/latest.zip` is the newest one.
+# Pre-releases do not move it. A release older than `latest` fails, because the branch only moves forward.
+name: latest
+
+on:
+  release:
+    types: [released]
+
+permissions:
+  contents: write
+
+concurrency: latest
+
+jobs:
+  move:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+          BRANCH: latest
+        run: |
+          set -euo pipefail
+          sha=$(gh api "repos/$REPO/commits/$TAG" --jq .sha)
+          if gh api "repos/$REPO/branches/$BRANCH" --silent 2>/dev/null; then
+            gh api -X PATCH "repos/$REPO/git/refs/heads/$BRANCH" -f sha="$sha" -F force=false
+          else
+            gh api -X POST "repos/$REPO/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$sha"
+          fi
