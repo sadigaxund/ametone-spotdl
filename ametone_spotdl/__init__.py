@@ -30,7 +30,8 @@ _UA = "Mozilla/5.0 (compatible; ametone-spotdl/1.0)"  # a browser UA gets the sc
 
 
 class NoMatch(RuntimeError):
-    pass
+    """No source has the track's audio. Ametone does not try it again by itself (`not_found`)."""
+    not_found = True
 
 
 class Missing(ValueError):
