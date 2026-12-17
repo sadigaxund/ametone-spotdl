@@ -156,6 +156,14 @@ class Source:
             raise ValueError("This Spotify link names no track.")
         return "sp-" + (m or mark).group(1)
 
+    def is_list(self, url: str) -> Optional[bool]:
+        """Whether a link names an album or a playlist, from its address (Ametone's optional `is_list`)."""
+        p = _parse(url)
+        if p is None:
+            return None
+        listed = _LIST.match(p.path) and not _TRACK_URI.match((parse_qs(p.query).get("highlight") or [""])[0])
+        return bool(listed)
+
     def items(self, url: str) -> Optional[list]:
         """The tracks of an album's or a playlist's link, as search results to pick from (Ametone's optional `items`)."""
         p = _parse(url)
