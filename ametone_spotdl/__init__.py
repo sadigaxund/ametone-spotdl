@@ -2,11 +2,12 @@
 
 An Ametone source plugin (plugin API 1; the interface is in Ametone's `backend/ametone/sources.py`). Spotify's public
 track page carries the title, artists, album, year, length and cover in its meta tags, so nothing needs a Spotify
-account or API key. The audio is fetched through another installed source that can search: the best match is the
-result whose length is closest to the Spotify track's.
+account or API key. The audio is fetched through another installed source that can search: its song search first when
+it has one, then its plain search; the match is by one of the track's artists, of the right length, closest first.
 
 Item ids are "sp-<Spotify track id>", so they never collide with another source's.
 """
+import functools
 import html
 import json
 import os
@@ -16,7 +17,7 @@ import urllib.request
 from typing import Callable, Optional
 from urllib.parse import parse_qs, urlparse
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 _TRACK = re.compile(r"^/(?:intl-[a-z]{2}(?:-[a-z]{2})?/)?track/([A-Za-z0-9]{22})/?$")
 _LIST = re.compile(r"^/(?:intl-[a-z]{2}(?:-[a-z]{2})?/)?(?:user/[^/]+/)?(album|playlist)/([A-Za-z0-9]{22})/?$")
@@ -90,16 +91,29 @@ def _list(kind: str, ref: str) -> list:
     return out
 
 
+def _embed_artists(track_id: str) -> list:
+    """Each artist's own name, from the embedded player (the page joins them with commas, which names may hold)."""
+    try:
+        found = _NEXT.search(_get(f"embed/track/{track_id}"))
+        entity = json.loads(found.group(1))["props"]["pageProps"]["state"]["data"]["entity"] if found else {}
+    except Exception:
+        return []
+    return [a["name"].strip() for a in entity.get("artists") or [] if isinstance(a, dict) and (a.get("name") or "").strip()]
+
+
+@functools.lru_cache(maxsize=64)
 def _page(track_id: str) -> dict:
     meta = {k: html.unescape(v) for k, v in _META.findall(_get(f"track/{track_id}"))}
     if not meta.get("og:title"):
         raise RuntimeError("Spotify did not describe this track.")
     # og:description: "Artist, Artist · Album · Song · 1987"
     parts = [p.strip() for p in meta.get("og:description", "").split("·")]
-    artists = [a.strip() for a in (parts[0] if parts else "").split(",") if a.strip()]
+    artists = _embed_artists(track_id) or [a.strip() for a in (parts[0] if parts else "").split(",") if a.strip()]
     year = next((p for p in reversed(parts) if re.fullmatch(r"\d{4}", p)), "")
     album = parts[1] if len(parts) >= 4 else ""
+    track = meta.get("music:album:track") or ""
     return {"title": meta["og:title"], "artists": artists, "album": album, "year": year,
+            "track": int(track) if track.isdigit() else None,
             "duration": int(meta.get("music:duration") or 0) or None, "thumbnail": meta.get("og:image")}
 
 
@@ -113,21 +127,44 @@ def _words(s: str) -> set:
     return set(re.findall(r"[a-z0-9]+", s.lower()))
 
 
-def best_match(want: dict, results: list) -> Optional[dict]:
-    """The result closest in length to the Spotify track, preferring titles that contain the track's words."""
+def _artist_ok(want: dict, r: dict) -> bool:
+    """One of the track's artists is named by the result (its artists, else its title and channel)."""
+    named = " ".join(r.get("artists") or []) or f"{r.get('title', '')} {r.get('author', '')}"
+    have = _words(named)
+    return any(_words(a) and _words(a) <= have for a in want.get("artists") or []) or not want.get("artists")
+
+
+def best_match(want: dict, results: list, need_artist: bool = False) -> Optional[dict]:
+    """The result closest in length to the Spotify track, preferring the track's artist and titles that contain the
+    track's words; `need_artist`: only results by one of its artists."""
     title_words = _words(want["title"])
     scored = []
     for r in results:
         d = r.get("duration")
         if want.get("duration") and d and abs(d - want["duration"]) > _TOLERANCE:
             continue
+        artist = 0 if _artist_ok(want, r) else 1
+        if need_artist and artist:
+            continue
         have = _words(f"{r.get('title', '')} {r.get('author', '')}")
         miss = len(title_words - have)
         gap = abs((d or 0) - (want.get("duration") or 0)) if d and want.get("duration") else _TOLERANCE
         live = 1 if ("live" in have and "live" not in title_words) else 0
-        scored.append((miss, live, gap, r))
-    scored.sort(key=lambda x: x[:3])
-    return scored[0][3] if scored else None
+        scored.append((artist, miss, live, gap, r))
+    scored.sort(key=lambda x: x[:4])
+    return scored[0][4] if scored else None
+
+
+def _find(src, want: dict, query: str) -> Optional[dict]:
+    """A source's song search first (album versions, by the track's artist), then its plain search."""
+    if callable(getattr(src, "search_songs", None)):
+        try:
+            hit = best_match(want, src.search_songs(query, 4) or [], need_artist=True)
+            if hit:
+                return hit
+        except Exception:
+            pass
+    return best_match(want, src.search(query, 8) or [])
 
 
 def _parse(url: str):
@@ -174,9 +211,10 @@ class Source:
 
     def info(self, url: str) -> dict:
         d = _page(self.item_id(url)[3:])
-        return {"title": d["title"], "author": ", ".join(d["artists"]), "duration": d["duration"],
+        return {"title": d["title"], "author": ", ".join(d["artists"]), "artists": d["artists"], "duration": d["duration"],
                 "thumbnail": d["thumbnail"], "upload_date": f"{d['year']}0101" if d["year"] else None,
-                "view_count": None, "artist_ref": None, "artist": ", ".join(d["artists"]), "album": d["album"]}
+                "view_count": None, "artist_ref": None, "artist": ", ".join(d["artists"]), "album": d["album"],
+                "track": d["track"]}
 
     def cover(self, url: str) -> Optional[bytes]:
         """The album picture Spotify's page names (og:image), https only."""
@@ -195,7 +233,7 @@ class Source:
         tried = []
         for src in _others():
             try:
-                hit = best_match(want, src.search(query, 8) or [])
+                hit = _find(src, want, query)
             except Exception:
                 continue
             if not hit:
