@@ -17,7 +17,7 @@ import urllib.request
 from typing import Callable, Optional
 from urllib.parse import parse_qs, urlparse
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 _TRACK = re.compile(r"^/(?:intl-[a-z]{2}(?:-[a-z]{2})?/)?track/([A-Za-z0-9]{22})/?$")
 _LIST = re.compile(r"^/(?:intl-[a-z]{2}(?:-[a-z]{2})?/)?(?:user/[^/]+/)?(album|playlist)/([A-Za-z0-9]{22})/?$")
@@ -182,6 +182,7 @@ class Source:
     id = "spotdl"
     name = "Spotify"
     hint = "Paste a Spotify link: a track, an album or a playlist"
+    home = "https://open.spotify.com/"
 
     def item_id(self, url: str) -> Optional[str]:
         p = _parse(url)
